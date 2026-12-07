@@ -1,0 +1,65 @@
+name: NoRCEL creative library
+on:
+  workflow_dispatch:
+  push:
+    paths: ['.github/workflows/creative-library.yml']
+permissions:
+  contents: read
+jobs:
+  acquire:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - name: Acquire official media and music previews
+        shell: bash
+        run: |
+          python - <<'PY'
+          import urllib.request as u, urllib.parse as p, json, re, pathlib, concurrent.futures, html
+          root=pathlib.Path('creative'); root.mkdir()
+          tracks=[('wiv','again'),('Jamie xx','Gosh'),('Moderat','A New Error'),('TNGHT','Higher Ground'),('Justice','Genesis'),('Lorn','Acid Rain'),('ODESZA','A Moment Apart'),('Tycho','Horizon'),('Jon Hopkins','Open Eye Signal'),('Hans Zimmer','Dream Is Collapsing'),('M83','Outro'),('Moderat','The Mark (Interlude)')]
+          sources=[('solar','14126','March_7_Flare_Spin.mp4'),('blackhole','13326','BH_Accretion_Disk_Sim_360_1080.mp4'),('ocean','3827',''),('binary','13831',''),('flare','4309','Jan2012Flare_171A_stand_1080p30.mp4'),('sun_surface','4061','FlareCaIIHline_20061213_HD1080.mov'),('pillars','31202','')]
+          def get(url,limit=65000000):
+              with u.urlopen(u.Request(url,headers={'User-Agent':'NoRCEL creative library/1.0'}),timeout=45) as r:
+                  data=r.read(limit+1)
+                  if len(data)>limit: raise ValueError('size limit')
+                  return data
+          def track(t):
+              artist,title=t; row={'artist':artist,'title':title,'usage':'Official preview for private audition only; publication requires appropriate music license'}
+              try:
+                  q=p.urlencode({'term':artist+' '+title,'entity':'song','limit':25,'country':'US'})
+                  rows=json.loads(get('https://itunes.apple.com/search?'+q,2000000))['results']
+                  norm=lambda s:re.sub(r'[^a-z0-9]','',s.lower())
+                  matches=[r for r in rows if norm(r.get('artistName',''))==norm(artist) and norm(r.get('trackName',''))==norm(title) and r.get('previewUrl')]
+                  if not matches: raise ValueError('No exact artist/title preview')
+                  r=matches[0]; name=re.sub(r'[^a-zA-Z0-9]+','_',artist+'_'+title)+'.m4a'
+                  data=get(r['previewUrl'],4000000)
+                  if b'ftyp' not in data[:32]: raise ValueError('not m4a')
+                  (root/name).write_bytes(data);row.update(file=name,source=r.get('trackViewUrl'),preview=r['previewUrl'],bytes=len(data))
+              except Exception as e:row['error']=str(e)
+              print(row,flush=True);return row
+          def clip(t):
+              name,id,wanted=t;page='https://svs.gsfc.nasa.gov/'+id+'/';row={'name':name,'source':page,'usage':'NASA SVS; check item-specific credit and reuse restrictions; use imagery only'}
+              try:
+                  body=get(page,5000000).decode(errors='replace')
+                  urls=list(dict.fromkeys(p.urljoin(page,html.unescape(s)) for s in re.findall(r'''(?:href|src)=["']([^"']+\.(?:mp4|m4v|mov|webm))["']''',body,re.I)))
+                  urls=[s for s in urls if not re.search('caption|subtitl|prores|4k|3600|youtube.com',s,re.I)]
+                  urls.sort(key=lambda s:(0 if wanted and s.endswith(wanted) else 1,0 if re.search('1080|1920',s,re.I) else 1,0 if s.endswith('.mp4') else 1))
+                  for url in urls[:15]:
+                      try:
+                          data=get(url); ext=pathlib.Path(p.urlparse(url).path).suffix
+                          if ext!='.webm' and b'ftyp' not in data[:64] and b'moov' not in data[:64] and b'mdat' not in data[:64]: continue
+                          fn=name+ext;(root/fn).write_bytes(data);row.update(file=fn,url=url,bytes=len(data));break
+                      except Exception:continue
+                  if 'file' not in row:raise ValueError('No media within 65 MB limit')
+              except Exception as e:row['error']=str(e)
+              print(row,flush=True);return row
+          with concurrent.futures.ThreadPoolExecutor(max_workers=4) as ex: tr=list(ex.map(track,tracks))
+          with concurrent.futures.ThreadPoolExecutor(max_workers=4) as ex: cl=list(ex.map(clip,sources))
+          (root/'manifest.json').write_text(json.dumps({'music':tr,'footage':cl},indent=2))
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: norcel-creative-library
+          path: creative/
+          retention-days: 1
+          if-no-files-found: error
