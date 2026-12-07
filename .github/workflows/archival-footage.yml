@@ -1,0 +1,48 @@
+name: NoRCEL archival footage
+on:
+  workflow_dispatch:
+  push:
+    paths: ['.github/workflows/archival-footage.yml']
+permissions:
+  contents: read
+jobs:
+  acquire:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Source Apollo archive
+        run: |
+          python - <<'PY'
+          import urllib.request as u, urllib.parse as p, json, pathlib, re, concurrent.futures, html
+          root=pathlib.Path('archive');root.mkdir()
+          def get(url,limit=65_000_000):
+              with u.urlopen(u.Request(url,headers={'User-Agent':'NoRCEL archival research'}),timeout=30) as r:
+                  if int(r.headers.get('Content-Length','0'))>limit:raise ValueError('too large')
+                  b=r.read(limit+1)
+              if len(b)>limit:raise ValueError('too large')
+              return b
+          def item(args):
+              name,ids=args;result={'name':name}
+              for id in ids:
+                  try:
+                      rows=json.loads(get('https://images-api.nasa.gov/asset/'+p.quote(id),2_000_000))['collection']['items']
+                      urls=[x['href'] for x in rows if x['href'].lower().endswith('.mp4')]
+                      urls.sort(key=lambda x: (0 if '~medium' in x else 1 if '~small' in x else 2))
+                      for url in urls:
+                          try:
+                              data=get(url)
+                              if b'ftyp' not in data[:64]:continue
+                              (root/(name+'.mp4')).write_bytes(data)
+                              result.update(nasa_id=id,url=url,bytes=len(data));return result
+                          except Exception:pass
+                  except Exception:pass
+              result['error']='No usable verified asset';return result
+          targets=[('launch',['Jack Kings Apollo 11 Launch Commentary','Apollo 11 Introduction','Apollo_11_introduction_720p']),('moonwalk',['Apollo_11_moonwalk_montage_720p','Apollo 11 Moonwalk Montage']),('step',['One Small Step','Apollo 11 One Small Step']),('journey',['Apollo 11 Introduction','Apollo_11_introduction_720p'])]
+          with concurrent.futures.ThreadPoolExecutor(max_workers=4) as ex: rows=list(ex.map(item,targets))
+          (root/'manifest.json').write_text(json.dumps(rows,indent=2));print(rows)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: norcel-archival-footage
+          path: archive/
+          retention-days: 1
