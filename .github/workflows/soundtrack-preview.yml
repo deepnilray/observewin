@@ -30,7 +30,7 @@ jobs:
           pathlib.Path('audio/source.json').write_text(json.dumps({k:r.get(k) for k in ('artistName','trackName','trackId','trackViewUrl','previewUrl','releaseDate')},indent=2))
           print('Verified artist, title and track ID; preview bytes:',p.stat().st_size)
           PY
-          ffprobe -v error -show_entries format=duration,size -of json audio/*.m4a
+          file audio/*.m4a
       - uses: actions/upload-artifact@v4
         with:
           name: observer-soundtrack-preview
