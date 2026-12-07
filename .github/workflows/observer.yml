@@ -1,0 +1,206 @@
+name: NoRCEL Observer media acquisition
+'on':
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/observer.yml'
+permissions:
+  contents: read
+concurrency:
+  group: observer-acquisition
+  cancel-in-progress: true
+jobs:
+  acquire:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Acquire and package source media
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat > observer.sh <<'OBSERVER_SCRIPT_END'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          # Run in a CoCalc terminal. All downloads stay inside the cloud project.
+          # Optional arguments: --list, --out PATH, --max-file-mb N, --max-total-mb N
+          python3 - "$@" <<'OBSERVER_PYTHON'
+          #!/usr/bin/env python3
+          """NoRCEL THE OBSERVER: targeted original media acquisition (Python 3.9+).
+          Standard library only. Downloads public provider assets, records their sources,
+          checks media signatures, and creates independently uploadable ZIP bundles.
+          No credentials, paid services, installs, or modification of existing files.
+          """
+          import argparse, csv, hashlib, html, json, re, sys, time, urllib.error, urllib.parse, urllib.request, zipfile
+          from pathlib import Path
+          from html.parser import HTMLParser
+          
+          MB = 1024*1024
+          UA = 'NoRCEL-Observer-AssetAcquisition/1.0 (educational film research; Python urllib)'
+          ESO_POLICY='https://www.eso.org/public/copyright/'
+          NASA_POLICY='https://www.nasa.gov/nasa-brand-center/images-and-media/'
+          # Verified provider pages. People footage is research-only pending publicity/endorsement clearance.
+          TARGETS = [
+           ('01_mirror','video','eso','https://www.eso.org/public/videos/vlt-mirror-ps4/','Reflective surface / natural circle match; no title overlays'),
+           ('02_dome','video','eso','https://www.eso.org/public/videos/paranal-timelapse-vlt-beletsky/','Instrument interior, mechanical structure, dark aperture'),
+           ('03_laser','video','eso','https://www.eso.org/public/videos/potw2547a/','Geometric laser lines, night, actual observing'),
+           ('04_mountain','video','eso','https://www.eso.org/public/videos/uhd-cm-vlt2014-2/','Human-scale observatory against immense night sky'),
+           ('05_vlt_raw','video','eso','https://www.eso.org/public/videos/ann23009b/','Raw telescope and instrument shots; trim each separately'),
+           ('06_eclipse','video','eso','https://www.eso.org/public/videos/eso1912d/','Real solar totality; corona as optical match'),
+           ('07_orbital_night','video','svs','https://svs.gsfc.nasa.gov/11474/','Orbital nighttime motion; source is 540p, use only if suitable'),
+           ('08_silhouette','image','eso','https://www.eso.org/public/images/sunset_1-cc/','Human presence, warm horizon; review publicity before publication'),
+           ('09_observer','image','eso','https://www.eso.org/public/images/sunset_2-cc/','Alternative contemplative framing; review publicity'),
+           ('10_helmet','image','nasa','https://images.nasa.gov/details/iss075e0085813','Visor closeup research only; do not use in promotion without clearance'),
+           ('11_footprint','image','nasa','https://images.nasa.gov/details/as11-40-5878','Lunar footprint as evidence of human presence'),
+           ('12_cupola','image','svs','https://svs.gsfc.nasa.gov/11474/','Astronaut looking through window; research only; specific image selection'),
+           ('13_earthrise','image','nasa','https://images.nasa.gov/details/art002e009280b','Artemis-era Earthrise; final scale reveal'),
+           ('14_iris','image','commons','https://commons.wikimedia.org/wiki/File:Iris_of_the_Human_Eye.jpg','Macro pupil; CC BY-SA 3.0, review share-alike implications before use'),
+           ('16_laser_alt','video','eso','https://www.eso.org/public/videos/eso2519b/','Alternate four-laser geometry'),
+           ('17_alma','video','eso','https://www.eso.org/public/videos/alma-drone-compilation/','Large-scale antenna architecture and human engineering'),
+           ('15_eclipse_nasa','video','svs','https://svs.gsfc.nasa.gov/14572/','Alternative real eclipse footage, isolate clean scientific shot'),
+          ]
+          class Links(HTMLParser):
+           def __init__(self): super().__init__(convert_charrefs=True); self.active=None; self.rows=[]; self.words=[]
+           def handle_starttag(self,tag,attrs):
+            attrs=dict(attrs)
+            if tag=='a' and attrs.get('href'): self.active=[attrs['href'],[]]
+           def handle_data(self,s):
+            self.words.append(s)
+            if self.active: self.active[1].append(s)
+           def handle_endtag(self,tag):
+            if tag=='a' and self.active:
+             self.rows.append((self.active[0],' '.join(self.active[1]).strip())); self.active=None
+          
+          def request(url): return urllib.request.urlopen(urllib.request.Request(url,headers={'User-Agent':UA}),timeout=50)
+          def get(url):
+           with request(url) as r: return r.read()
+          def parse(url):
+           p=Links(); p.feed(get(url).decode('utf-8','replace')); return p
+          
+          def ext(url): return Path(urllib.parse.unquote(urllib.parse.urlsplit(url).path)).suffix.lower()
+          def options(target):
+           key,kind,provider,page,note=target
+           if provider=='nasa':
+            id=page.rsplit('/',1)[-1]
+            data=json.loads(get('https://images-api.nasa.gov/asset/'+urllib.parse.quote(id,safe='')))
+            rows=[(i.get('href',''),'') for i in data['collection']['items']]
+            
+            try:
+             md=json.loads(get('https://images-api.nasa.gov/metadata/'+urllib.parse.quote(id,safe=''))); data['asset_metadata']=json.loads(get(md['location']))
+            except Exception as e: data['metadata_error']=str(e)
+            return sorted([(u,l) for u,l in rows if ext(u) in ('.jpg','.jpeg','.png')], key=lambda x: (0 if '~orig' in x[0] else 1 if '~large' in x[0] else 2,x[0])), data
+           if provider=='commons':
+            title=urllib.parse.unquote(page.split('/wiki/',1)[1]); query=urllib.parse.urlencode({'action':'query','titles':title,'prop':'imageinfo','iiprop':'url|extmetadata','format':'json'})
+            data=json.loads(get('https://commons.wikimedia.org/w/api.php?'+query)); info=next(iter(data['query']['pages'].values()))['imageinfo'][0]
+            return [(info['url'],'Original')],data
+           p=parse(page); rows=[]
+           for href,label in p.rows:
+            u=urllib.parse.urljoin(page,href); e=ext(u); low=(u+' '+label).lower()
+            if kind=='video' and e not in ('.mp4','.m4v','.mov','.webm'): continue
+            if kind=='image' and e not in ('.jpg','.jpeg','.png','.tif','.tiff'): continue
+            if provider=='eso' and 'cdn' not in urllib.parse.urlsplit(u).netloc: continue
+            if provider=='svs' and 'svs.gsfc.nasa.gov' not in urllib.parse.urlsplit(u).netloc: continue
+            if provider=='eso' and any(x in low for x in ('broadcast','podcast','wallpaper','screensize','thumb','zoomable')): continue
+            if key=='12_cupola' and not ('cupola-1' in low or 'pf-1920' in low or 'pf-original' in low): continue
+            if provider=='svs' and any(x in low for x in ('_thm','_web','searchweb')):continue
+            if kind=='video':
+             score=0 if ('1080' in low or 'full hd' in low) else 1 if ('hd_and_apple' in low or 'hd & apple' in low or '720' in low) else 2 if '4k' in low else 3
+             if e=='.webm': score+=1
+            else: score=0 if ('original' in low or 'fullsize' in low) else 1 if 'large' in low or '1920' in low else 2
+            rows.append((score,u,label))
+           seen=set(); ordered=[]
+           for _,u,l in sorted(rows):
+            if u not in seen: ordered.append((u,l));seen.add(u)
+           return ordered,{'page_text':' '.join(p.words),'links':p.rows}
+          
+          def valid(path):
+           with path.open('rb') as f: h=f.read(24)
+           return (h.startswith((b'\xff\xd8\xff',b'\x89PNG',b'II*\x00',b'MM\x00*',b'\x1aE\xdf\xa3')) or b'ftyp' in h or h[4:8] in (b'moov',b'mdat',b'wide'))
+          def digest(path):
+           h=hashlib.sha256()
+           with path.open('rb') as f:
+            for b in iter(lambda:f.read(MB),b''):h.update(b)
+           return h.hexdigest()
+          def download(url,path,limit):
+           tmp=path.with_suffix(path.suffix+'.part')
+           try:
+            with request(url) as r:
+             length=r.headers.get('Content-Length')
+             if length and int(length)>limit: raise ValueError('over per-file size budget')
+             total=0
+             with tmp.open('wb') as f:
+              while True:
+               b=r.read(MB)
+               if not b:break
+               total+=len(b)
+               if total>limit:raise ValueError('over per-file size budget')
+               f.write(b)
+            if total<10240 or not valid(tmp):raise ValueError('invalid or unexpectedly small media')
+            tmp.replace(path)
+           finally:
+            if tmp.exists():tmp.unlink()
+          
+          def run():
+           a=argparse.ArgumentParser(description=__doc__);a.add_argument('--out',default='NoRCEL_OBSERVER_ASSETS');a.add_argument('--max-file-mb',type=int,default=85);a.add_argument('--max-total-mb',type=int,default=500);a.add_argument('--list',action='store_true');args=a.parse_args()
+           if args.list:
+            for t in TARGETS:print(t[0],t[1],t[3])
+            return
+           root=Path(args.out).resolve(); root.mkdir(exist_ok=True,parents=True); media=root/'media';meta=root/'metadata';media.mkdir(exist_ok=True);meta.mkdir(exist_ok=True)
+           rows=[];fail=[];total=0
+           # Fetch small photographs first, preserving budget for the opening and match cuts.
+           for i,t in enumerate(sorted(TARGETS,key=lambda t:t[1]!='image'),1):
+            key,kind,provider,page,note=t; print(f'[{i}/{len(TARGETS)}] {key}: {note}',flush=True)
+            try:
+             choices,data=options(t); (meta/(key+'.json')).write_text(json.dumps(data,indent=2,ensure_ascii=False),encoding='utf-8')
+             if not choices:raise ValueError('No matching public media links found')
+             chosen=None
+             for u,label in choices[:12]:
+              p=media/(key+ext(u));cap=min(args.max_file_mb*MB,args.max_total_mb*MB-total)
+              if cap<=10240:break
+              try:
+               if not p.exists() or not valid(p): download(u,p,cap)
+               if p.stat().st_size>cap: continue
+               chosen=(p,u,label);break
+              except Exception as e:print('  alternative:',str(e)[:160],flush=True)
+             if chosen is None:raise ValueError('No usable version within limits')
+             p,u,label=chosen; total+=p.stat().st_size
+             policy=ESO_POLICY if provider=='eso' else NASA_POLICY if provider in ('nasa','svs') else 'https://creativecommons.org/licenses/by-sa/3.0/'
+             rows.append({'id':key,'file':str(p.relative_to(root)),'kind':kind,'source_page':page,'download_url':u,'download_label':label,'provider':provider,'policy':policy,'editorial_intent':note,'rights_status':'REVIEW before release; no endorsement; individual credits in saved metadata','bytes':p.stat().st_size,'sha256':digest(p)})
+             print('  OK',round(p.stat().st_size/MB,1),'MiB',flush=True)
+            except Exception as e:fail.append({'id':key,'page':page,'error':str(e)}); print('  SKIP:',e,flush=True)
+            time.sleep(.35)
+           (root/'manifest.json').write_text(json.dumps(rows,indent=2),encoding='utf-8');(root/'failures.json').write_text(json.dumps(fail,indent=2),encoding='utf-8')
+           if rows:
+            with (root/'manifest.csv').open('w',newline='',encoding='utf-8') as f:
+             w=csv.DictWriter(f,fieldnames=list(rows[0]));w.writeheader();w.writerows(rows)
+            groups=[];group=[];size=0
+            for r in rows:
+             if group and size+r['bytes']>90*MB:groups.append(group);group=[];size=0
+             group.append(r);size+=r['bytes']
+            if group:groups.append(group)
+            for i,g in enumerate(groups,1):
+             dest=root/f'OBSERVER_UPLOAD_{i:02d}.zip'
+             with zipfile.ZipFile(dest,'w',compression=zipfile.ZIP_STORED) as z:
+              for name in ('manifest.json','manifest.csv','failures.json'):z.write(root/name,name)
+              for r in g:
+               z.write(root/r['file'],r['file']);m=meta/(r['id']+'.json');z.write(m,'metadata/'+m.name)
+             print('UPLOAD:',dest,round(dest.stat().st_size/MB,1),'MiB')
+           print(f'Finished: {len(rows)} successful, {len(fail)} failed; {total/MB:.1f} MiB. See {root}')
+           if not rows:sys.exit(1)
+          if __name__=='__main__':run()
+          
+          OBSERVER_PYTHON
+          OBSERVER_SCRIPT_END
+          bash observer.sh --out NoRCEL_OBSERVER_ASSETS --max-total-mb 350
+      - name: Upload media bundles and acquisition reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: NoRCEL-Observer-assets
+          path: |
+            NoRCEL_OBSERVER_ASSETS/OBSERVER_UPLOAD_*.zip
+            NoRCEL_OBSERVER_ASSETS/manifest.json
+            NoRCEL_OBSERVER_ASSETS/manifest.csv
+            NoRCEL_OBSERVER_ASSETS/failures.json
+          if-no-files-found: error
+          retention-days: 3
+          compression-level: 0
