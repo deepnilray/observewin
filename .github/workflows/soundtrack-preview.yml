@@ -1,0 +1,38 @@
+name: Observer soundtrack preview
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/soundtrack-preview.yml'
+permissions:
+  contents: read
+jobs:
+  preview:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Retrieve official promotional preview
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p audio
+          python - <<'PY'
+          import json, urllib.request, pathlib
+          url='https://itunes.apple.com/lookup?id=1874668975&country=us'
+          def fetch(u):
+              return urllib.request.urlopen(urllib.request.Request(u, headers={'User-Agent':'Observer audio reference / 1.0'}),timeout=30).read()
+          rows=json.loads(fetch(url))['results']
+          matches=[r for r in rows if r.get('trackId')==1874668975 and r.get('previewUrl') and r.get('artistName','').lower()=='wiv' and r.get('trackName','').lower()=='again']
+          if not matches: raise SystemExit('Official preview unavailable')
+          r=matches[0]
+          p=pathlib.Path('audio/again-wiv-official-preview.m4a')
+          p.write_bytes(fetch(r['previewUrl']))
+          pathlib.Path('audio/source.json').write_text(json.dumps({k:r.get(k) for k in ('artistName','trackName','trackId','trackViewUrl','previewUrl','releaseDate')},indent=2))
+          print('Verified artist, title and track ID; preview bytes:',p.stat().st_size)
+          PY
+          ffprobe -v error -show_entries format=duration,size -of json audio/*.m4a
+      - uses: actions/upload-artifact@v4
+        with:
+          name: observer-soundtrack-preview
+          path: audio/
+          retention-days: 1
