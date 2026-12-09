@@ -1,0 +1,36 @@
+name: NoRCEL motion soundtrack
+on:
+  workflow_dispatch:
+  push:
+    paths: ['.github/workflows/motion-soundtrack.yml']
+permissions:
+  contents: read
+jobs:
+  acquire:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Retrieve official audition tracks
+        run: |
+          python - <<'PY'
+          import urllib.request as u,json,pathlib
+          d=pathlib.Path('audio');d.mkdir()
+          result=[]
+          for id,artist,title,name in [(734864172,'Gesaffelstein','Pursuit','pursuit'),(1440818744,'Woodkid','Run Boy Run (Instrumental)','run'),(1582707471,'Kavinsky','Roadgame','roadgame')]:
+              try:
+                  rows=json.load(u.urlopen(f'https://itunes.apple.com/lookup?id={id}&country=us',timeout=25))['results']
+                  r=next(r for r in rows if r.get('trackId')==id and r.get('artistName','').lower()==artist.lower() and r.get('previewUrl'))
+                  data=u.urlopen(r['previewUrl'],timeout=30).read()
+                  assert b'ftyp' in data[:32]
+                  (d/(name+'.m4a')).write_bytes(data)
+                  result.append(dict(name=name,artist=r['artistName'],title=r['trackName'],url=r['trackViewUrl'],bytes=len(data)))
+              except Exception as e: print(name,e)
+          assert result
+          (d/'manifest.json').write_text(json.dumps(result,indent=2))
+          print(result)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: motion-soundtrack-previews
+          path: audio/
+          retention-days: 1
