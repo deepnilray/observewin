@@ -1,0 +1,66 @@
+name: ASTRAL astronomy archive
+on:
+  workflow_dispatch:
+  push:
+    paths: ['.github/workflows/astral-sources.yml']
+permissions:
+  contents: read
+jobs:
+  acquire:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - name: Acquire source-specific assets
+        run: |
+          mkdir -p astral
+          python - <<'PY'
+          import urllib.request as u, urllib.parse as p, pathlib, concurrent.futures as cf, json, re, html, hashlib
+          root=pathlib.Path('astral')
+          targets=[
+          ('moon','https://svs.gsfc.nasa.gov/5319/','moon_turntable_1080p30.mp4'),
+          ('deep','https://svs.gsfc.nasa.gov/30687/','hudf-b-1920x1080p30.webm'),
+          ('m31','https://svs.gsfc.nasa.gov/30561/','m31_phat_mosaic_full-hst-5760x2058.png'),
+          ('andromeda','https://svs.gsfc.nasa.gov/30124/','journey_into_andromeda_H264.webm'),
+          ('night','https://www.eso.org/public/videos/p4paranal/','hd_and_apple'),
+          ('webb','https://svs.gsfc.nasa.gov/31186/','DeepField'),
+          ('sky','https://www.eso.org/public/videos/ut4andmilkywaytimelapse/','hd_and_apple'),
+          ('earth','https://svs.gsfc.nasa.gov/12963/','mp4')]
+          def get(url,limit=65_000_000):
+            with u.urlopen(u.Request(url,headers={'User-Agent':'NoRCEL documentary media research'}),timeout=25) as r:
+              if int(r.headers.get('Content-Length','0'))>limit:raise ValueError('size')
+              b=r.read(limit+1)
+              if len(b)>limit:raise ValueError('size')
+              return b
+          def acquire(t):
+            key,page,wanted=t;row=dict(key=key,page=page)
+            try:
+              body=get(page,8_000_000).decode(errors='replace')
+              urls=list(dict.fromkeys(p.urljoin(page,html.unescape(x)) for x in re.findall(r'''(?:href|src)=["']([^"']+\.(?:mp4|webm|mov|png|jpg|m4v))["']''',body,re.I)))
+              urls=[v for v in urls if wanted.lower() in v.lower() and not re.search('_thm|searchweb|print|caption|subtitle|preview.jpg',v,re.I)]
+              if key=='webb':urls.sort(key=lambda v:(0 if v.endswith('.png') else 1, len(v)))
+              for v in urls[:8]:
+                try:
+                  b=get(v);f=root/(key+pathlib.Path(p.urlsplit(v).path).suffix)
+                  if len(b)<100000:continue
+                  f.write_bytes(b);row.update(url=v,file=f.name,bytes=len(b));break
+                except Exception as e:row['last_error']=str(e)
+            except Exception as e:row['error']=str(e)
+            print(row,flush=True);return row
+          def music():
+            n='Scott_Buckley_-_Hiraeth.oga';h=hashlib.md5(n.encode()).hexdigest();url='https://upload.wikimedia.org/wikipedia/commons/'+h[0]+'/'+h[:2]+'/'+p.quote(n)
+            row=dict(key='score',page='https://commons.wikimedia.org/wiki/File:'+n,license='CC BY 4.0')
+            try:
+              b=get(url)
+              if not b.startswith(b'OggS'):raise ValueError('not ogg')
+              (root/'score.oga').write_bytes(b);row.update(url=url,file='score.oga',bytes=len(b))
+            except Exception as e:row['error']=str(e)
+            print(row,flush=True);return row
+          with cf.ThreadPoolExecutor(max_workers=5) as ex:rows=list(ex.map(acquire,targets))
+          rows.append(music());(root/'manifest.json').write_text(json.dumps(rows,indent=2))
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: astral-sources
+          path: astral/
+          retention-days: 3
+          compression-level: 0
