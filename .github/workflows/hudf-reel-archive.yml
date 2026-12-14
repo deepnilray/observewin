@@ -1,0 +1,20 @@
+name: HUDF reel observation
+on:
+  workflow_dispatch:
+  push:
+    paths: ['.github/workflows/hudf-reel-archive.yml']
+permissions:
+  contents: read
+jobs:
+  acquire:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - run: |
+          mkdir -p hudf
+          curl -fL --max-time 35 -o hudf/hudf.jpg 'https://cdn.esahubble.org/archives/images/publicationjpg/heic0611b.jpg'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hudf-observation
+          path: hudf/
+          retention-days: 3
