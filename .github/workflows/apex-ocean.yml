@@ -1,0 +1,57 @@
+name: APEX ocean and field footage
+on:
+  workflow_dispatch:
+  push:
+    paths: ['.github/workflows/apex-ocean.yml']
+permissions:
+  contents: read
+jobs:
+  acquire:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Download official archive clips
+        run: |
+          mkdir -p apex2
+          python - <<'PY'
+          import urllib.request as u, urllib.parse as p, pathlib, concurrent.futures as cf, json, re, html
+          root=pathlib.Path('apex2')
+          targets=[
+          ('jelly','https://oceanexplorer.noaa.gov/multimedia/okeanos-explorations-ex2107-gallery-media-dive03-jellyfish/','NOAA Ocean Exploration, Windows to the Deep 2021',''),
+          ('redjelly','https://oceanexplorer.noaa.gov/multimedia/okeanos-explorations-express-ex2301-gallery-media-ex2301-dive08-redjelly/','NOAA Ocean Exploration, 2023 Shakedown + EXPRESS West Coast Exploration',''),
+          ('coral','https://oceanexplorer.noaa.gov/multimedia/video-playlist-ex2104-coral-garden/','NOAA Ocean Exploration, 2021 North Atlantic Stepping Stones',''),
+          ('rov','https://oceanexplorer.noaa.gov/multimedia/okeanos-explorations-ex2201-gallery-media-loading-rovs/','NOAA Ocean Exploration, 2022 ROV and Mapping Shakedown',''),
+          ('ctenophore','https://oceanexplorer.noaa.gov/multimedia/okeanos-explorations-22voyage-to-the-ridge-features-return-pr-usvi-media-ctenophore/','NOAA Ocean Exploration; verify exact expedition credit',''),
+          ('river','https://svs.gsfc.nasa.gov/13298/','NASA GSFC, Operation IceBridge, Jefferson Beck; verify credits','01090001'),
+          ('diatom','https://svs.gsfc.nasa.gov/12009/','Brandon Seah / NASA GSFC source page; permission review','diatom_movement_DSC_1511-7_APR_422_1920_30.webm')]
+          def get(url,limit=95_000_000):
+            with u.urlopen(u.Request(url,headers={'User-Agent':'NoRCEL documentary media research'}),timeout=30) as r:
+              if int(r.headers.get('Content-Length','0'))>limit:raise ValueError('size')
+              b=r.read(limit+1)
+              if len(b)>limit:raise ValueError('size')
+              return b
+          def acquire(t):
+            key,page,credit,wanted=t; row=dict(key=key,page=page,credit=credit)
+            try:
+              body=get(page,5_000_000).decode(errors='replace')
+              urls=list(dict.fromkeys(p.urljoin(page,html.unescape(x)) for x in re.findall(r'''(?:href|src)=["']([^"']+\.(?:mp4|webm|mov))["']''',body,re.I)))
+              urls=[v for v in urls if not re.search('caption|subtitle|prores|youtube.com|searchweb|_thm',v,re.I)]
+              urls.sort(key=lambda v:(0 if wanted and wanted.lower() in v.lower() else 1,0 if re.search('1080|1920|_hd|hd\.',v,re.I) else 1,0 if v.endswith('.mp4') else 1))
+              for v in urls[:12]:
+                try:
+                  b=get(v)
+                  if not (b'ftyp' in b[:64] or b.startswith(b'\x1aE\xdf\xa3')):continue
+                  f=root/(key+pathlib.Path(p.urlsplit(v).path).suffix);f.write_bytes(b)
+                  row.update(url=v,file=f.name,bytes=len(b));break
+                except Exception as e:row['last_error']=str(e)
+            except Exception as e:row['error']=str(e)
+            print(row,flush=True);return row
+          with cf.ThreadPoolExecutor(max_workers=5) as ex: rows=list(ex.map(acquire,targets))
+          (root/'manifest.json').write_text(json.dumps(rows,indent=2))
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: apex-ocean-sources
+          path: apex2/
+          retention-days: 3
+          compression-level: 0
