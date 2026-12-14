@@ -1,0 +1,39 @@
+name: Question film music acquisition
+on:
+  workflow_dispatch:
+  push:
+    paths: ['.github/workflows/question-music.yml']
+permissions:
+  contents: read
+jobs:
+  acquire:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Download composer-provided CC BY tracks
+        run: |
+          mkdir -p music
+          python - <<'PY'
+          import urllib.request as u, pathlib, concurrent.futures, json
+          tracks=[
+            ('nightfall','https://www.scottbuckley.com.au/library/wp-content/uploads/2019/05/sb_nightfall.mp3','https://www.scottbuckley.com.au/library/nightfall/'),
+            ('machinery','https://www.scottbuckley.com.au/wp-content/audio/sb_machineryofthestars.mp3','https://www.scottbuckley.com.au/library/machinery-of-the-stars/'),
+            ('simulacra','https://www.scottbuckley.com.au/library/wp-content/uploads/2025/03/Simulacra.mp3','https://www.scottbuckley.com.au/library/simulacra/')]
+          def download(t):
+            name,url,page=t
+            try:
+              with u.urlopen(u.Request(url,headers={'User-Agent':'Mozilla/5.0'}),timeout=25) as r: b=r.read(35_000_001)
+              if not (100000<len(b)<35000001) or not (b[:3]==b'ID3' or b[0]==255): raise ValueError('invalid mp3')
+              pathlib.Path('music',name+'.mp3').write_bytes(b)
+              return dict(name=name,source=page,license='CC BY 4.0',artist='Scott Buckley',bytes=len(b))
+            except Exception as e:return dict(name=name,error=str(e))
+          with concurrent.futures.ThreadPoolExecutor(max_workers=3) as ex: rows=list(ex.map(download,tracks))
+          print(rows);pathlib.Path('music/manifest.json').write_text(json.dumps(rows,indent=2))
+          assert any('bytes' in r for r in rows)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: question-score-candidates
+          path: music/
+          retention-days: 1
+          compression-level: 0
