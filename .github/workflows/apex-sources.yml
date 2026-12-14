@@ -1,0 +1,62 @@
+name: APEX documentary source acquisition
+on:
+  workflow_dispatch:
+  push:
+    paths: ['.github/workflows/apex-sources.yml']
+permissions:
+  contents: read
+jobs:
+  acquire:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Acquire attributed source footage
+        run: |
+          mkdir -p apex
+          python - <<'PY'
+          import urllib.request as u, urllib.parse as p, hashlib, pathlib, concurrent.futures as cf, json, re, html, subprocess as sp
+          names=[
+          ('cell','Zebrafish embryo differentiation time-lapse - pgen.1003014.s007.ogv','Nguyen-Chi et al., 2012; CC BY 2.5'),
+          ('micro','Tardigrade under a microscope, from a Scottish high school playing field.webm','WeAreTheGrob; CC0'),
+          ('bee','Bees on flowers.webm','J.; CC0'),
+          ('turtle','Coral, an endangered olive ridley, gets her close up (41999661820).webm','US Fish and Wildlife Service; US public domain'),
+          ('forest','Cuddapah forest 20220415 102954.webm','CC0; author on source page'),
+          ('monkeys','Ubud monkeys 4 - grooming.webm','Mx.; CC0'),
+          ('wave','Strandwellen (Deckwerk Wangerooge).webm','Rhetos; CC0'),
+          ('lab','Using a Microscope - Work by the C3BC consortium - CC-BY-3.0.webm','C3BC consortium; CC BY 3.0; third-party likeness review'),
+          ('water','Wasserwellen (Tropfenimpakt).webm','Rhetos; check exact license'),
+          ('reef','Tropical Fish Banner Fish on Coral Reef.webm','check source license before use')]
+          nasa=[
+          ('earth','https://svs.gsfc.nasa.gov/vis/a010000/a011400/a011474/Earth_Illuminated-540-MASTER_high.mp4','NASA GSFC / ISS imagery; review item credits'),
+          ('sun','https://svs.gsfc.nasa.gov/vis/a000000/a004300/a004309/Jan2012Flare_171A_stand_1080p30.mp4','NASA SDO; review item credits')]
+          root=pathlib.Path('apex')
+          def get(url,limit=85_000_000):
+            with u.urlopen(u.Request(url,headers={'User-Agent':'NoRCEL APEX documentary research contact: norcel.net'}),timeout=25) as r:
+              if int(r.headers.get('Content-Length','0'))>limit:raise ValueError('size')
+              b=r.read(limit+1)
+              if len(b)>limit:raise ValueError('size')
+              return b
+          def work(t):
+            key,n,credit=t
+            if n.startswith('https:'):url=n;page=n
+            else:
+              n=n.replace(' ','_');h=hashlib.md5(n.encode()).hexdigest()
+              url='https://upload.wikimedia.org/wikipedia/commons/'+h[0]+'/'+h[:2]+'/'+p.quote(n)
+              page='https://commons.wikimedia.org/wiki/File:'+p.quote(n)
+            row=dict(key=key,url=url,page=page,credit=credit)
+            try:
+              data=get(url);f=root/(key+pathlib.Path(p.urlsplit(url).path).suffix)
+              f.write_bytes(data)
+              if not (b'ftyp' in data[:32] or data.startswith((b'OggS',b'\x1aE\xdf\xa3'))):raise ValueError('not video')
+              row.update(file=f.name,bytes=len(data))
+            except Exception as e:row['error']=str(e)
+            print(row,flush=True);return row
+          with cf.ThreadPoolExecutor(max_workers=5) as ex: rows=list(ex.map(work,names+nasa))
+          (root/'manifest.json').write_text(json.dumps(rows,indent=2))
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: apex-documentary-sources
+          path: apex/
+          retention-days: 3
+          compression-level: 0
