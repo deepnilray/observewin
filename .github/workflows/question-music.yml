@@ -15,16 +15,18 @@ jobs:
           mkdir -p music
           python - <<'PY'
           import urllib.request as u, pathlib, concurrent.futures, json
-          tracks=[
-            ('nightfall','https://www.scottbuckley.com.au/library/wp-content/uploads/2019/05/sb_nightfall.mp3','https://www.scottbuckley.com.au/library/nightfall/'),
-            ('machinery','https://www.scottbuckley.com.au/wp-content/audio/sb_machineryofthestars.mp3','https://www.scottbuckley.com.au/library/machinery-of-the-stars/'),
-            ('simulacra','https://www.scottbuckley.com.au/library/wp-content/uploads/2025/03/Simulacra.mp3','https://www.scottbuckley.com.au/library/simulacra/')]
+          import hashlib, urllib.parse
+          titles=[('machina','Scott Buckley - Machina.oga'),('catalyst','Scott Buckley - Catalyst.oga'),('life','Scott Buckley - Life In Silico.oga'),('terminus','Scott Buckley - Terminus.oga')]
+          tracks=[]
+          for key,title in titles:
+            n=title.replace(' ','_'); h=hashlib.md5(n.encode()).hexdigest()
+            tracks.append((key,'https://upload.wikimedia.org/wikipedia/commons/'+h[0]+'/'+h[:2]+'/'+urllib.parse.quote(n),'https://commons.wikimedia.org/wiki/File:'+urllib.parse.quote(n)))
           def download(t):
             name,url,page=t
             try:
               with u.urlopen(u.Request(url,headers={'User-Agent':'Mozilla/5.0'}),timeout=25) as r: b=r.read(35_000_001)
-              if not (100000<len(b)<35000001) or not (b[:3]==b'ID3' or b[0]==255): raise ValueError('invalid mp3')
-              pathlib.Path('music',name+'.mp3').write_bytes(b)
+              if not (100000<len(b)<35000001) or not (b[:4]==b'OggS'): raise ValueError('invalid mp3')
+              pathlib.Path('music',name+'.oga').write_bytes(b)
               return dict(name=name,source=page,license='CC BY 4.0',artist='Scott Buckley',bytes=len(b))
             except Exception as e:return dict(name=name,error=str(e))
           with concurrent.futures.ThreadPoolExecutor(max_workers=3) as ex: rows=list(ex.map(download,tracks))
