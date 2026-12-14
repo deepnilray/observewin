@@ -1,0 +1,173 @@
+name: NoRCEL Norton-inspired film
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/question-film.yml'
+permissions:
+  contents: read
+jobs:
+  film:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Ensure renderer is available
+        run: |
+          command -v ffmpeg || (sudo apt-get update -qq && sudo apt-get install -y ffmpeg)
+          python -m pip install --quiet numpy
+      - name: Acquire and edit independently
+        shell: bash
+        run: |
+          cat > /tmp/question.py <<'PY'
+          import os, re, json, html, math, pathlib, subprocess as sp, urllib.request as u, urllib.parse as p, concurrent.futures as cf, random, wave
+          import numpy as np
+          root=pathlib.Path('question-film');root.mkdir(exist_ok=True)
+          media=root/'sources';media.mkdir(exist_ok=True)
+          parts=root/'parts';parts.mkdir(exist_ok=True)
+          targets=[
+            ('mirror','https://www.eso.org/public/videos/vlt-mirror-ps4/','eso'),
+            ('dome','https://www.eso.org/public/videos/paranal-timelapse-vlt-beletsky/','eso'),
+            ('laser','https://www.eso.org/public/videos/potw2547a/','eso'),
+            ('mountain','https://www.eso.org/public/videos/uhd-cm-vlt2014-2/','eso'),
+            ('instrument','https://www.eso.org/public/videos/ann23009b/','eso'),
+            ('eclipse','https://www.eso.org/public/videos/eso1912d/','eso'),
+            ('alma','https://www.eso.org/public/videos/alma-drone-compilation/','eso'),
+            ('earth','https://svs.gsfc.nasa.gov/11474/','nasa'),
+            ('sun','https://svs.gsfc.nasa.gov/14126/','nasa'),
+            ('plasma','https://svs.gsfc.nasa.gov/4309/','nasa'),
+            ('disk','https://svs.gsfc.nasa.gov/13326/','nasa'),
+            ('ocean','https://svs.gsfc.nasa.gov/3827/','nasa'),
+            ('corona','https://svs.gsfc.nasa.gov/14572/','nasa'),
+            ('pillars','https://svs.gsfc.nasa.gov/31202/','nasa')]
+          def get(url,limit=60_000_000):
+            with u.urlopen(u.Request(url,headers={'User-Agent':'NoRCEL science film research/1.0'}),timeout=15) as r:
+              if int(r.headers.get('Content-Length','0'))>limit:raise ValueError('size')
+              b=r.read(limit+1)
+              if len(b)>limit:raise ValueError('size')
+              return b
+          def probe(path):
+            v=json.loads(sp.check_output(['ffprobe','-v','error','-show_streams','-show_format','-of','json',str(path)]))
+            s=next(x for x in v['streams'] if x['codec_type']=='video')
+            return float(v['format']['duration']),int(s['width']),int(s['height'])
+          def acquire(t):
+            key,page,provider=t;row={'key':key,'source_page':page,'provider':provider,'status':'failed'}
+            try:
+              body=get(page,5_000_000).decode(errors='replace')
+              urls=list(dict.fromkeys(p.urljoin(page,html.unescape(s)) for s in re.findall(r'''(?:href|src)=["']([^"']+\.(?:mp4|mov|m4v|webm))["']''',body,re.I)))
+              urls=[v for v in urls if not re.search('caption|subtitle|podcast|prores|youtube|3600|_thm|searchweb|broadcast',v,re.I)]
+              if provider=='eso':urls=[v for v in urls if 'cdn' in p.urlsplit(v).netloc]
+              urls.sort(key=lambda v:(0 if re.search('1080|1920|fullhd|hd_and_apple|720',v,re.I) else 1,0 if v.endswith('.mp4') else 1, len(v)))
+              for url in urls[:7]:
+                path=media/(key+pathlib.Path(p.urlsplit(url).path).suffix)
+                try:
+                  path.write_bytes(get(url))
+                  dur,w,h=probe(path)
+                  if dur<1.5 or min(w,h)<360:raise ValueError('not usable')
+                  row.update(status='ok',file=str(path),duration=dur,width=w,height=h,url=url,credit='See item-specific source page; rights and attribution review required before release')
+                  break
+                except Exception:
+                  path.unlink(missing_ok=True)
+            except Exception as e:row['error']=str(e)
+            print(row,flush=True)
+            return row
+          with cf.ThreadPoolExecutor(max_workers=8) as ex: rows=list(ex.map(acquire,targets))
+          (root/'sources.json').write_text(json.dumps(rows,indent=2))
+          avail={r['key']:r for r in rows if r['status']=='ok'}
+          if len(avail)<4:raise SystemExit('Not enough distinct moving sources for a film; no substitute rendered.')
+          # Original narrative, with Norton-inspired dense opening and slower photographic beats.
+          # Durations are integer frames at 24fps. No borrowed commercial footage or music.
+          plan=[
+            ('mirror',7,'','crop'),('plasma',4,'','macro'),('disk',4,'','split'),('sun',5,'','crop'),
+            ('eclipse',4,'','macro'),('instrument',6,'','split'),('earth',7,'','crop'),('mirror',9,'WHAT','type'),
+            ('dome',18,'BEFORE','small'),('plasma',10,'EVERYTHING','type'),('instrument',18,'WE KNEW.','small'),
+            ('sun',22,'','crop'),('disk',18,'MATTER','type'),('plasma',17,'ENERGY','type'),('eclipse',24,'CHAOS','type'),
+            ('ocean',36,'','crop'),('earth',38,'Before life.','small'),('pillars',48,'','crop'),
+            ('sun',15,'','split'),('ocean',38,'Somewhere within it','small'),('instrument',44,'','crop'),
+            ('mirror',48,'Something extraordinary','small'),('dome',28,'happened.','small'),
+            ('earth',36,'LIFE','type'),('alma',48,'Life began to question.','small'),
+            ('mirror',14,'WHAT','type'),('disk',14,'ARE','type'),('eclipse',14,'WE?','type'),
+            ('instrument',48,'WHERE DID WE COME FROM?','type'),('laser',36,'','crop'),
+            ('dome',42,'ARE WE ALONE?','type'),('mountain',48,'','crop'),
+            ('earth',65,'We are the universe.','small'),('pillars',58,'','crop'),
+            ('mountain',76,'Trying to understand itself.','small')]
+          # End card held for three seconds; extend final shot to total exactly 45 seconds.
+          n=sum(x[1] for x in plan);plan[-1]=(plan[-1][0],plan[-1][1]+1008-n,plan[-1][2],plan[-1][3])
+          assert sum(x[1] for x in plan)==1008 and min(x[1] for x in plan)>0
+          W,H=1280,720
+          fonts=[x for x in ['/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf','/usr/share/fonts/truetype/liberation2/LiberationSerif-BoldItalic.ttf','/usr/share/fonts/truetype/dejavu/DejaVuSansMono-Bold.ttf','/usr/share/fonts/truetype/liberation2/LiberationSans-Regular.ttf','/usr/share/fonts/truetype/dejavu/DejaVuSerif-Bold.ttf','/usr/share/fonts/truetype/liberation2/LiberationSans-BoldItalic.ttf'] if os.path.exists(x)]
+          assert fonts
+          def draw(txt,font,size,x,y,color='0xf2eee3',enable=None):
+            txt=txt.replace(":",r"\:").replace("'","’")
+            return f"drawtext=fontfile={font}:text='{txt}':fontsize={size}:fontcolor={color}:x={x}:y={y}:shadowcolor=black@0.45:shadowx=2:shadowy=2"+(f":enable='{enable}'" if enable else '')
+          def run(cmd):sp.run(cmd,check=True,stdout=sp.DEVNULL,stderr=sp.PIPE)
+          allkeys=list(avail);used=[];edit=[];rng=random.Random(39)
+          for i,(key,frames,txt,style) in enumerate(plan):
+            requested=key
+            if key not in avail:key=allkeys[(i*3+i//3)%len(allkeys)]
+            r=avail[key];d=frames/24
+            off=min(max(0,r['duration']-d-.2),r['duration']*(.12+.68*((i*.618)%1)))
+            base=f"fps=24,scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},setsar=1"
+            grade="eq=contrast=1.10:saturation=0.82:brightness=-0.025,colorbalance=rs=.012:gs=.018:bs=-.012"
+            if style=='macro':base+=f",scale={int(W*1.35)}:{int(H*1.35)},crop={W}:{H}"
+            if style=='split':
+              # Graphic contact-sheet layout from two moving views of the same real footage.
+              graph=f"[0:v]{base},{grade},split=2[a][b];[a]scale=610:344[a1];[b]crop=640:360,scale=610:344[b1];color=c=0x121613:s={W}x{H}:r=24:d={d+.1}[bg];[bg][a1]overlay=24:170:shortest=1[tmp];[tmp][b1]overlay=646:170:shortest=1,drawbox=x=24:y=532:w=1232:h=2:color=0xf1e9d5:t=fill[v]"
+            else:
+              fs=[base,grade]
+              if style=='type' and txt:
+                size=min(170,max(48,int(1200/(max(1,len(txt))*.60))))
+                # Each typeface occupies seven frames. Word stays centred.
+                for j in range((frames+6)//7):
+                  fs.append(draw(txt,fonts[(i+j)%len(fonts)],size,'(w-tw)/2','(h-th)/2',enable=f'between(n,{7*j},{min(frames-1,7*j+6)})'))
+              elif txt:
+                fs.append(draw(txt,fonts[3%len(fonts)],36,'(w-tw)/2','h*0.76'))
+              graph="[0:v]"+",".join(fs)+"[v]"
+            out=parts/f'{i:03d}.mp4'
+            cmd=['ffmpeg','-nostdin','-v','error','-y','-ss',f'{off:.3f}','-stream_loop','-1','-i',r['file'],'-filter_complex_threads','1','-filter_complex',graph,'-map','[v]','-frames:v',str(frames),'-an','-c:v','libx264','-preset','veryfast','-crf','18','-pix_fmt','yuv420p','-threads','2',str(out)]
+            run(cmd)
+            actual=int(sp.check_output(['ffprobe','-v','error','-select_streams','v:0','-show_entries','stream=nb_frames','-of','csv=p=0',str(out)]).decode().strip())
+            if actual!=frames:raise ValueError(f'wrong frames: {actual} != {frames}')
+            used.append(out);edit.append({'shot':i+1,'frames':frames,'requested':requested,'source':key,'source_in_seconds':off,'text':txt,'layout':style})
+          out=parts/'999.mp4'
+          # Temporary typeset name, not an invented institutional logo.
+          vf=draw('NoRCEL',fonts[3%len(fonts)],112,'(w-tw)/2','(h-th)/2')+','+draw('Curiosity without boundaries.',fonts[3%len(fonts)],28,'(w-tw)/2','h*0.65')
+          run(['ffmpeg','-nostdin','-v','error','-y','-f','lavfi','-i',f'color=c=0x101411:s={W}x{H}:r=24','-vf',vf,'-frames:v','72','-c:v','libx264','-preset','veryfast','-crf','18','-pix_fmt','yuv420p','-threads','2',str(out)])
+          used.append(out)
+          (root/'edit.json').write_text(json.dumps(edit,indent=2))
+          cat=root/'concat.txt';cat.write_text(''.join(f"file '{f.resolve()}'\n" for f in used))
+          # Original non-musical sound bed: low resonances, breathing texture and accents.
+          sr=48000;N=sr*45;t=np.arange(N)/sr;gen=np.random.default_rng(39)
+          bed=(.04*np.sin(2*np.pi*(43*t+.12*t*t))+.018*np.sin(2*np.pi*87*t))*np.minimum(1,t/2)*np.minimum(1,(45-t)/3)
+          noise=gen.normal(0,1,N);slow=np.convolve(noise,np.ones(96)/96,mode='same')
+          bed+=.055*slow
+          at=0
+          for i,row in enumerate(edit):
+            if row['frames']>=10 or i<8:
+              a=int(at*sr/24);length=min(int(.19*sr),N-a);tt=np.arange(length)/sr
+              bed[a:a+length]+=(.22*np.sin(2*np.pi*(74*tt-95*tt*tt))+.04*gen.normal(0,1,length))*np.exp(-tt*33)
+            at+=row['frames']
+          # Release the sound before the brand card.
+          bed*=np.clip((42.8-t)/1.2,0,1)
+          pcm=np.int16(np.clip(bed,-.97,.97)*32767)
+          wav=root/'original-sound.wav'
+          with wave.open(str(wav),'wb') as w:w.setnchannels(1);w.setsampwidth(2);w.setframerate(sr);w.writeframes(pcm.tobytes())
+          final=root/'NoRCEL_The_Question_Norton_Study.mp4'
+          run(['ffmpeg','-nostdin','-v','error','-y','-f','concat','-safe','0','-i',str(cat),'-i',str(wav),'-map','0:v','-map','1:a','-c:v','copy','-c:a','aac','-b:a','192k','-movflags','+faststart','-t','45',str(final)])
+          run(['ffmpeg','-nostdin','-v','error','-y','-i',str(final),'-vf','fps=1/3,scale=320:180,tile=5x3','-frames:v','1',str(root/'contact.jpg')])
+          (root/'technical.json').write_bytes(sp.check_output(['ffprobe','-v','error','-show_streams','-show_format','-of','json',str(final)]))
+          print('Completed',final,final.stat().st_size,flush=True)
+          PY
+          python /tmp/question.py
+      - name: Upload film and evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: NoRCEL-question-film
+          path: |
+            question-film/NoRCEL_The_Question_Norton_Study.mp4
+            question-film/contact.jpg
+            question-film/sources.json
+            question-film/edit.json
+            question-film/technical.json
+          retention-days: 7
+          if-no-files-found: error
