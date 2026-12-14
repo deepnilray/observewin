@@ -1,0 +1,31 @@
+name: NoRCEL history archive
+on:
+  workflow_dispatch:
+  push:
+    paths: ['.github/workflows/norcel-history-archive.yml']
+permissions:
+  contents: read
+jobs:
+  acquire:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 4
+    steps:
+      - run: |
+          mkdir -p history
+          python - <<'PY'
+          import urllib.request as u, urllib.parse as p, hashlib, pathlib, json, concurrent.futures as cf
+          items=[('tycho','Tycho-Brahe-Mural-Quadrant.jpg'),('kepler','Kepler.png'),('leavitt','Henrietta Swan Leavitt.jpg'),('payne','Cecilia Helena Payne-Gaposchkin (1900-1979) - Science Service - Original.jpg'),('tycho_book','Brahe - Astronomiae instauratae mechanica.jpg')]
+          def f(item):
+            key,name=item;n=name.replace(' ','_');h=hashlib.md5(n.encode()).hexdigest();url='https://upload.wikimedia.org/wikipedia/commons/'+h[0]+'/'+h[:2]+'/'+p.quote(n);row={'key':key,'page':'https://commons.wikimedia.org/wiki/File:'+p.quote(n),'url':url}
+            try:
+              b=u.urlopen(u.Request(url,headers={'User-Agent':'NoRCEL educational archive research'}),timeout=20).read(20_000_000);out=pathlib.Path('history')/(key+pathlib.Path(n).suffix);out.write_bytes(b);row['file']=out.name
+            except Exception as e:row['error']=str(e)
+            return row
+          with cf.ThreadPoolExecutor(max_workers=5) as e:rows=list(e.map(f,items))
+          pathlib.Path('history/manifest.json').write_text(json.dumps(rows,indent=2))
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: history
+          path: history/
+          retention-days: 3
