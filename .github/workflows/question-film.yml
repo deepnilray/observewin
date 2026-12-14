@@ -22,13 +22,14 @@ jobs:
           fi
           ffmpeg -version | head -n 1
           ffprobe -version | head -n 1
-          python -c 'import numpy' || python -m pip install --quiet --timeout 30 --retries 2 numpy
+          python -c 'import numpy; from PIL import Image' || python -m pip install --quiet --timeout 30 --retries 2 numpy pillow
       - name: Acquire and edit independently
         shell: bash
         run: |
           cat > /tmp/question.py <<'PY'
           import os, re, json, html, math, pathlib, subprocess as sp, urllib.request as u, urllib.parse as p, concurrent.futures as cf, random, wave
           import numpy as np
+          from PIL import Image, ImageDraw, ImageFont
           root=pathlib.Path('question-film');root.mkdir(exist_ok=True)
           media=root/'sources';media.mkdir(exist_ok=True)
           parts=root/'parts';parts.mkdir(exist_ok=True)
@@ -104,9 +105,26 @@ jobs:
           W,H=1280,720
           fonts=[x for x in ['/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf','/usr/share/fonts/truetype/liberation2/LiberationSerif-BoldItalic.ttf','/usr/share/fonts/truetype/dejavu/DejaVuSansMono-Bold.ttf','/usr/share/fonts/truetype/liberation2/LiberationSans-Regular.ttf','/usr/share/fonts/truetype/dejavu/DejaVuSerif-Bold.ttf','/usr/share/fonts/truetype/liberation2/LiberationSans-BoldItalic.ttf'] if os.path.exists(x)]
           assert fonts
-          def draw(txt,font,size,x,y,color='0xf2eee3',enable=None):
-            txt=txt.replace(":",r"\:").replace("'","’")
-            return f"drawtext=fontfile={font}:text='{txt}':fontsize={size}:fontcolor={color}:x={x}:y={y}:shadowcolor=black@0.45:shadowx=2:shadowy=2"+(f":enable='{enable}'" if enable else '')
+          def label(im,txt,font,size,cy):
+            d=ImageDraw.Draw(im)
+            f=ImageFont.truetype(font,size)
+            while d.textlength(txt,font=f)>W*.90 and size>16:
+              size-=3;f=ImageFont.truetype(font,size)
+            b=d.textbbox((0,0),txt,font=f)
+            x=round((W-(b[2]-b[0]))/2-b[0]);y=round(cy-(b[3]-b[1])/2-b[1])
+            d.text((x+2,y+2),txt,font=f,fill=(0,0,0,145))
+            d.text((x,y),txt,font=f,fill=(242,238,227,255))
+          def overlay_sequence(i,frames,txt,style):
+            folder=parts/f'overlay_{i:03d}';folder.mkdir(exist_ok=True)
+            step=7 if style=='type' else frames
+            for j in range(0,frames,step):
+              im=Image.new('RGBA',(W,H),(0,0,0,0))
+              sz=min(170,max(48,int(1200/(max(1,len(txt))*.60)))) if style=='type' else 36
+              label(im,txt,fonts[(i+j//7)%len(fonts)] if style=='type' else fonts[3%len(fonts)],sz,H*.5 if style=='type' else H*.76)
+              name=f'type_{j:04d}.png';im.save(folder/name)
+              for k in range(j,min(j+step,frames)):
+                (folder/f'{k:04d}.png').symlink_to(name)
+            return str(folder/'%04d.png')
           def run(cmd):
             try:sp.run(cmd,check=True,stdout=sp.DEVNULL,stderr=sp.PIPE)
             except sp.CalledProcessError as e:
@@ -114,7 +132,10 @@ jobs:
           allkeys=list(avail);used=[];edit=[];rng=random.Random(39)
           for i,(key,frames,txt,style) in enumerate(plan):
             requested=key
-            if key not in avail:key=allkeys[(i*3+i//3)%len(allkeys)]
+            if key not in avail:
+              preferred={'eclipse':'sun','instrument':'mirror','laser':'dome','mountain':'dome','alma':'dome'}
+              key=preferred.get(key,allkeys[(i*3+i//3)%len(allkeys)])
+              if key not in avail:key=allkeys[(i*3+i//3)%len(allkeys)]
             r=avail[key];d=frames/24
             off=min(max(0,r['duration']-d-.2),r['duration']*(.12+.68*((i*.618)%1)))
             base=f"fps=24,scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},setsar=1"
@@ -124,25 +145,25 @@ jobs:
               # Graphic contact-sheet layout from two moving views of the same real footage.
               graph=f"[0:v]{base},{grade},split=2[a][b];[a]scale=610:344[a1];[b]crop=640:360,scale=610:344[b1];color=c=0x121613:s={W}x{H}:r=24:d={d+.1}[bg];[bg][a1]overlay=24:170:shortest=1[tmp];[tmp][b1]overlay=646:170:shortest=1,drawbox=x=24:y=532:w=1232:h=2:color=0xf1e9d5:t=fill[v]"
             else:
-              fs=[base,grade]
-              if style=='type' and txt:
-                size=min(170,max(48,int(1200/(max(1,len(txt))*.60))))
-                # Each typeface occupies seven frames. Word stays centred.
-                for j in range((frames+6)//7):
-                  fs.append(draw(txt,fonts[(i+j)%len(fonts)],size,'(w-tw)/2','(h-th)/2',enable=f'between(n,{7*j},{min(frames-1,7*j+6)})'))
-              elif txt:
-                fs.append(draw(txt,fonts[3%len(fonts)],36,'(w-tw)/2','h*0.76'))
-              graph="[0:v]"+",".join(fs)+"[v]"
+              graph="[0:v]"+base+","+grade+"[v]"
             out=parts/f'{i:03d}.mp4'
-            cmd=['ffmpeg','-nostdin','-v','error','-y','-ss',f'{off:.3f}','-stream_loop','-1','-i',r['file'],'-filter_complex_threads','1','-filter_complex',graph,'-map','[v]','-frames:v',str(frames),'-an','-c:v','libx264','-preset','veryfast','-crf','18','-pix_fmt','yuv420p','-threads','2',str(out)]
+            cmd=['ffmpeg','-nostdin','-v','error','-y','-ss',f'{off:.3f}','-stream_loop','-1','-i',r['file']]
+            if txt:
+              sequence=overlay_sequence(i,frames,txt,style)
+              cmd+=['-framerate','24','-start_number','0','-i',sequence]
+              graph=graph[:-3]+'[picture];[picture][1:v]overlay=0:0:shortest=1[v]'
+            cmd+=['-filter_complex_threads','1','-filter_complex',graph,'-map','[v]','-frames:v',str(frames),'-an','-c:v','libx264','-preset','veryfast','-crf','18','-pix_fmt','yuv420p','-threads','2',str(out)]
             run(cmd)
             actual=int(sp.check_output(['ffprobe','-v','error','-select_streams','v:0','-show_entries','stream=nb_frames','-of','csv=p=0',str(out)]).decode().strip())
             if actual!=frames:raise ValueError(f'wrong frames: {actual} != {frames}')
             used.append(out);edit.append({'shot':i+1,'frames':frames,'requested':requested,'source':key,'source_in_seconds':off,'text':txt,'layout':style})
           out=parts/'999.mp4'
           # Temporary typeset name, not an invented institutional logo.
-          vf=draw('NoRCEL',fonts[3%len(fonts)],112,'(w-tw)/2','(h-th)/2')+','+draw('Curiosity without boundaries.',fonts[3%len(fonts)],28,'(w-tw)/2','h*0.65')
-          run(['ffmpeg','-nostdin','-v','error','-y','-f','lavfi','-i',f'color=c=0x101411:s={W}x{H}:r=24','-vf',vf,'-frames:v','72','-c:v','libx264','-preset','veryfast','-crf','18','-pix_fmt','yuv420p','-threads','2',str(out)])
+          card=Image.new('RGBA',(W,H),(16,20,17,255))
+          label(card,'NoRCEL',fonts[3%len(fonts)],112,H*.5)
+          label(card,'Curiosity without boundaries.',fonts[3%len(fonts)],28,H*.65)
+          card.convert('RGB').save(parts/'endcard.png')
+          run(['ffmpeg','-nostdin','-v','error','-y','-loop','1','-framerate','24','-i',str(parts/'endcard.png'),'-frames:v','72','-c:v','libx264','-preset','veryfast','-crf','18','-pix_fmt','yuv420p','-threads','2',str(out)])
           used.append(out)
           (root/'edit.json').write_text(json.dumps(edit,indent=2))
           cat=root/'concat.txt';cat.write_text(''.join(f"file '{f.resolve()}'\n" for f in used))
@@ -168,6 +189,7 @@ jobs:
           (root/'technical.json').write_bytes(sp.check_output(['ffprobe','-v','error','-show_streams','-show_format','-of','json',str(final)]))
           print('Completed',final,final.stat().st_size,flush=True)
           PY
+          python -m py_compile /tmp/question.py
           python /tmp/question.py
       - name: Upload film and evidence
         if: always()
