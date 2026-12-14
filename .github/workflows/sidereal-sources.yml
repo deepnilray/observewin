@@ -1,0 +1,49 @@
+name: SIDEREAL historical archive
+on:
+  workflow_dispatch:
+  push:
+    paths: ['.github/workflows/sidereal-sources.yml']
+permissions:
+  contents: read
+jobs:
+  acquire:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    steps:
+      - run: |
+          mkdir -p sidereal
+          python - <<'PY'
+          import urllib.request as u, urllib.parse as p, pathlib, hashlib, concurrent.futures as cf, json, re, html
+          root=pathlib.Path('sidereal')
+          commons=[('portrait','Justus Sustermans - Portrait of Galileo Galilei, 1636.jpg'),('book','GalileoSiderius.png'),('notes','Sidereus Nuncius Medicean Stars.jpg')]
+          nasa=[('jupiter','3609','rotation_jupiter_1024x1024.mp4'),('orbits','3604','jupiter_moon_pullout.mp4'),('callisto','3616','orbit_callisto_composite_1024x512.mp4'),('juno','20321','Juno_Animation_Shot01.mp4')]
+          def get(url):
+            with u.urlopen(u.Request(url,headers={'User-Agent':'NoRCEL documentary research'}),timeout=25) as r:
+              b=r.read(60_000_001)
+              if len(b)>60_000_000:raise ValueError('size')
+              return b
+          def acquire(t):
+            key=t[0];row={'key':key}
+            try:
+              if len(t)==2:
+                n=t[1].replace(' ','_');h=hashlib.md5(n.encode()).hexdigest()
+                url='https://upload.wikimedia.org/wikipedia/commons/'+h[0]+'/'+h[:2]+'/'+p.quote(n)
+                page='https://commons.wikimedia.org/wiki/File:'+p.quote(n)
+              else:
+                page='https://svs.gsfc.nasa.gov/'+t[1]+'/'
+                b=get(page).decode(errors='replace')
+                urls=[p.urljoin(page,html.unescape(x)) for x in re.findall(r'''(?:href|src)=["']([^"']+\.mp4)["']''',b,re.I) if t[2] in x]
+                url=urls[0]
+              f=root/(key+pathlib.Path(p.urlsplit(url).path).suffix)
+              f.write_bytes(get(url));row.update(file=f.name,page=page,url=url,bytes=f.stat().st_size)
+            except Exception as e:row['error']=str(e)
+            print(row,flush=True);return row
+          with cf.ThreadPoolExecutor(max_workers=5) as ex:rows=list(ex.map(acquire,commons+nasa))
+          (root/'manifest.json').write_text(json.dumps(rows,indent=2))
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sidereal-sources
+          path: sidereal/
+          retention-days: 3
+          compression-level: 0
