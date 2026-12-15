@@ -1,0 +1,48 @@
+name: Galileo original media
+on:
+  workflow_dispatch:
+  push:
+    paths: ['.github/workflows/galileo-original-media.yml']
+permissions:
+  contents: read
+jobs:
+  collect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - run: |
+          mkdir -p footage
+          python - <<'PY'
+          import urllib.request as u, urllib.parse as p, pathlib, concurrent.futures as cf, json, hashlib
+          root=pathlib.Path('footage')
+          eso='https://cdn.eso.org/videos/'
+          hub='https://cdn.esahubble.org/archives/videos/'
+          items=[
+            ('juno_flyby','https://science.nasa.gov/photojournal/juno-flyby-movie/',['https://assets.science.nasa.gov/content/dam/science/psd/photojournal/pia/pia22/pia22906/PIA22906.mp4','https://photojournal.jpl.nasa.gov/archive/PIA22906.mp4'],'Gerald Eichstädt; NASA/JPL-Caltech/SwRI/MSSS'),
+            ('telescope','https://www.eso.org/public/videos/eyes-skies-galileo/',[eso+'hd_and_apple/eyes-skies-galileo.m4v'],'ESA/Hubble (M. Kornmesser & L. L. Christensen)'),
+            ('hall','https://www.eso.org/public/videos/gallileo-telescope-ps4/',[eso+'dome_preview/gallileo-telescope-ps4.mp4'],'ESO'),
+            ('instruments','https://www.eso.org/public/videos/fettu-galileo/',[eso+'dome_preview/fettu-galileo.mp4'],'ESA/Hubble, T. Matsopoulos'),
+            ('moon_transit','https://esahubble.org/videos/heic1504a/',[hub+'hd_1080p/heic1504a.mp4',hub+'hd_and_apple/heic1504a.m4v',hub+'hd_and_apple/heic1504a.mp4'],'NASA, ESA, Hubble Heritage Team'),
+            ('moon_orbits','https://esahubble.org/videos/heic1504c/',[hub+'hd_1080p/heic1504c.mp4',hub+'hd_and_apple/heic1504c.m4v',hub+'hd_and_apple/heic1504c.mp4'],'NASA, ESA, and G. Bacon, L. Frattare, Z. Levay, and F. Summers (STScI/AURA)'),
+            ('nightfall','https://www.eso.org/public/videos/uhd-cm-alma-pan3/',[eso+'hd_and_apple/uhd-cm-alma-pan3.m4v',eso+'hd_and_apple/uhd-cm-alma-pan3.mp4'],'ESO; verify exact credit'),
+            ('sky','https://www.eso.org/public/videos/uhd-cm-alma-mw1/',[eso+'hd_and_apple/uhd-cm-alma-mw1.m4v',eso+'hd_and_apple/uhd-cm-alma-mw1.mp4'],'ESO; verify exact credit'),
+            ('observatory','https://www.eso.org/public/videos/2015-07-03/',[eso+'hd_and_apple/2015-07-03.m4v',eso+'hd_and_apple/2015-07-03.mp4'],'Alexandre Santerne/ESO; verify exact credit')]
+          def fetch(x):
+            key,page,urls,credit=x;row=dict(key=key,page=page,credit=credit,status='failed')
+            for url in urls:
+              try:
+                with u.urlopen(u.Request(url,headers={'User-Agent':'Mozilla/5.0'}),timeout=25) as r:
+                  b=r.read(65_000_001)
+                if len(b)>65_000_000 or len(b)<100_000 or b[:100].lower().find(b'<html')>=0:raise ValueError('size or content')
+                out=root/(key+pathlib.Path(p.urlsplit(url).path).suffix);out.write_bytes(b);row.update(status='downloaded',url=url,file=out.name,bytes=len(b),sha256=hashlib.sha256(b).hexdigest());break
+              except Exception as e:row['last_error']=str(e)
+            print(row,flush=True);return row
+          with cf.ThreadPoolExecutor(max_workers=6) as e:rows=list(e.map(fetch,items))
+          (root/'manifest.json').write_text(json.dumps(rows,indent=2))
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: galileo-original-media
+          path: footage/
+          retention-days: 3
+          compression-level: 0
