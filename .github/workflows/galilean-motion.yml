@@ -1,0 +1,35 @@
+name: Galilean moon motion sources
+on:
+  workflow_dispatch:
+  push:
+    paths: ['.github/workflows/galilean-motion.yml']
+permissions:
+  contents: read
+jobs:
+  collect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - run: |
+          mkdir -p motion
+          python - <<'PY'
+          import urllib.request as u, urllib.parse as p, pathlib, hashlib, concurrent.futures as cf,json
+          base='https://cdn.esahubble.org/archives/videos/hd_1080p25_screen/'
+          n='Jupiter_and_the_Galilean_moons_animation.gif';h=hashlib.md5(n.encode()).hexdigest()
+          items=[('triple_transit.mp4',base+'heic1504a.mp4','https://esahubble.org/videos/heic1504a/','NASA, ESA, Hubble Heritage Team'),('orbital_simulation.mp4',base+'heic1504c.mp4','https://esahubble.org/videos/heic1504c/','NASA, ESA, and G. Bacon, L. Frattare, Z. Levay, and F. Summers (STScI/AURA)'),('juno_moons.gif','https://upload.wikimedia.org/wikipedia/commons/'+h[0]+'/'+h[:2]+'/'+p.quote(n),'https://commons.wikimedia.org/wiki/File:'+n,'NASA/JPL-Caltech/SwRI/MSSS; check Commons credit')]
+          def f(t):
+            n,url,page,credit=t;row=dict(file=n,url=url,page=page,credit=credit,status='failed')
+            try:
+              with u.urlopen(u.Request(url,headers={'User-Agent':'Mozilla/5.0','Referer':page}),timeout=30) as r:b=r.read(50_000_001)
+              if len(b)>50_000_000 or len(b)<10000:raise ValueError('size')
+              pathlib.Path('motion',n).write_bytes(b);row.update(status='downloaded',bytes=len(b),sha256=hashlib.sha256(b).hexdigest())
+            except Exception as e:row['error']=str(e)
+            return row
+          with cf.ThreadPoolExecutor(max_workers=3) as e:rows=list(e.map(f,items))
+          pathlib.Path('motion/manifest_motion.json').write_text(json.dumps(rows,indent=2))
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: galilean-motion
+          path: motion/
+          retention-days: 3
