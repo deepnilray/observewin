@@ -1,0 +1,63 @@
+name: Galileo footage library
+on:
+  workflow_dispatch:
+  push:
+    paths: ['.github/workflows/galileo-footage-library.yml']
+permissions:
+  contents: read
+jobs:
+  collect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - run: |
+          mkdir -p footage
+          python - <<'PY'
+          import urllib.request as u, urllib.parse as p, pathlib, concurrent.futures as cf, json, re, html, subprocess
+          root=pathlib.Path('footage')
+          items=[
+            ('juno_flyby','https://science.nasa.gov/photojournal/juno-flyby-movie/','https://assets.science.nasa.gov/content/dam/science/psd/photojournal/pia/pia22/pia22906/PIA22906.mp4','Gerald Eichstädt; NASA/JPL-Caltech/SwRI/MSSS; review JPL terms'),
+            ('juno_approach','https://www.missionjuno.swri.edu/media-gallery/jupiter-orbit-insertion','','NASA/JPL-Caltech/SwRI/MSSS; verify selected file'),
+            ('galileo_hall','https://www.eso.org/public/videos/gallileo-telescope-ps4/','','ESO; verify excerpt license, no source audio'),
+            ('galileo_instruments','https://www.eso.org/public/videos/fettu-galileo/','','ESA/Hubble, T. Matsopoulos; verify excerpt license'),
+            ('galileo_observatory','https://www.eso.org/public/videos/2015-07-03/','','Alexandre Santerne/ESO; verify exact credit'),
+            ('nightfall','https://www.eso.org/public/videos/uhd-cm-alma-pan3/','','ESO; verify exact credit'),
+            ('sky_motion','https://www.eso.org/public/videos/uhd-cm-alma-mw1/','','ESO; verify exact credit'),
+            ('infrared_jupiter','https://science.nasa.gov/svs/junos-first-flyby-of-jupiter/','','NASA/JPL; verify exact credit')]
+          def get(url,limit=85_000_000):
+            with u.urlopen(u.Request(url,headers={'User-Agent':'Mozilla/5.0 (NoRCEL archival research)'}),timeout=30) as r:
+              if int(r.headers.get('Content-Length','0'))>limit:raise ValueError('too large')
+              b=r.read(limit+1)
+              if len(b)>limit:raise ValueError('too large')
+              return b
+          def acquire(t):
+            key,page,direct,credit=t;row=dict(key=key,page=page,credit=credit,status='failed')
+            try:
+              if direct:urls=[direct]
+              else:
+                body=get(page,8_000_000).decode(errors='replace')
+                urls=list(dict.fromkeys(p.urljoin(page,html.unescape(x)) for x in re.findall(r'''(?:https?://[^"'< >]+\.(?:mp4|m4v|webm|mov)|(?:href|src)=["']([^"']+\.(?:mp4|m4v|webm|mov))["'])''',body,re.I) if x))
+                # include absolute media links appearing in JSON or HTML
+                urls+=list(dict.fromkeys(html.unescape(x) for x in re.findall(r'https?://[^"\s<>]+\.(?:mp4|m4v|webm|mov)',body,re.I)))
+                urls=list(dict.fromkeys(urls))
+                if key=='juno_approach':urls=[v for v in urls if re.search('approach|galilean|orbit|pia',v,re.I)]
+                elif key=='infrared_jupiter':urls=[v for v in urls if 'infrared' in v.lower()]
+                else:urls.sort(key=lambda v:(0 if 'hd_and_apple' in v else 1 if 'preview' in v else 2 if 'medium' in v else 3,len(v)))
+              for v in urls[:12]:
+                try:
+                  b=get(v);tmp=root/(key+'.raw');tmp.write_bytes(b)
+                  out=root/(key+'.mp4')
+                  subprocess.run(['ffmpeg','-v','error','-y','-i',str(tmp),'-an','-vf',"scale='min(1920,iw)':-2",'-c:v','libx264','-preset','fast','-crf','21',str(out)],check=True,timeout=90)
+                  tmp.unlink();row.update(status='downloaded',url=v,file=out.name,bytes=out.stat().st_size);break
+                except Exception as e:row['last_error']=str(e);(root/(key+'.raw')).unlink(missing_ok=True);(root/(key+'.mp4')).unlink(missing_ok=True)
+            except Exception as e:row['error']=str(e)
+            print(row,flush=True);return row
+          with cf.ThreadPoolExecutor(max_workers=4) as ex:rows=list(ex.map(acquire,items))
+          (root/'manifest.json').write_text(json.dumps(rows,indent=2))
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: galileo-new-footage
+          path: footage/
+          retention-days: 3
+          compression-level: 0
